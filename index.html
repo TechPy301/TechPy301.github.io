@@ -1,0 +1,1868 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>牵引 VVVF 逆变器声音模拟器与载频曲线同步演示器</title>
+  <style>
+    /* ==========================================================================
+       1. 设计系统变量与基础重置（零外部依赖，纯原生深色电力电子示波器风格）
+       ========================================================================== */
+    :root {
+      --bg-base: #060a12;
+      --bg-panel: #0d1424;
+      --bg-card: #121c31;
+      --bg-inset: #080d18;
+      --border: #1e2d4a;
+      --border-strong: #2d4269;
+      --text-main: #e6edf7;
+      --text-muted: #8ea1be;
+      --text-dim: #5d708f;
+
+      --gto-color: #f59e0b;
+      --gto-glow: rgba(245, 158, 11, 0.55);
+      --igbt-color: #06b6d4;
+      --igbt-glow: rgba(6, 182, 212, 0.55);
+
+      --accent: var(--gto-color);
+      --accent-glow: var(--gto-glow);
+
+      --green: #10b981;
+      --blue: #38bdf8;
+      --purple: #a78bfa;
+      --rose: #f43f5e;
+      --amber: #f59e0b;
+
+      --radius-lg: 12px;
+      --radius-md: 8px;
+      --radius-sm: 6px;
+
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: var(--font-sans);
+      background-color: var(--bg-base);
+      background-image:
+        linear-gradient(to right, rgba(30, 45, 74, 0.22) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(30, 45, 74, 0.22) 1px, transparent 1px);
+      background-size: 28px 28px;
+      color: var(--text-main);
+      line-height: 1.45;
+      min-height: 100vh;
+      overflow-x: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .app-container {
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .panel {
+      background: rgba(13, 20, 36, 0.94);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 14px 16px;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+    }
+
+    .mono {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* ==========================================================================
+       2. 顶部标题栏与方案切换
+       ========================================================================== */
+    .header-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .status-led {
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      background: #475569;
+      flex-shrink: 0;
+      transition: background 0.2s, box-shadow 0.2s;
+    }
+
+    .status-led.active-accel { background: var(--green); box-shadow: 0 0 12px var(--green); }
+    .status-led.active-brake { background: var(--amber); box-shadow: 0 0 12px var(--amber); }
+    .status-led.active-cycle { background: var(--blue); box-shadow: 0 0 12px var(--blue); }
+    .status-led.active-hold  { background: var(--purple); box-shadow: 0 0 12px var(--purple); }
+
+    .brand h1 {
+      font-size: 1.08rem;
+      font-weight: 700;
+      letter-spacing: 0.01em;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .engine-tag {
+      font-size: 0.7rem;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #17233b;
+      border: 1px solid var(--border-strong);
+      color: var(--text-muted);
+    }
+
+    .brand-sub {
+      font-size: 0.76rem;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    .scheme-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .segmented {
+      display: inline-flex;
+      background: var(--bg-inset);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 3px;
+      gap: 3px;
+    }
+
+    .seg-btn {
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-muted);
+      padding: 7px 12px;
+      border-radius: var(--radius-sm);
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.16s ease;
+    }
+
+    .seg-btn:hover {
+      color: var(--text-main);
+    }
+
+    .seg-btn.active-gto {
+      background: rgba(245, 158, 11, 0.18);
+      color: #fcd34d;
+      border-color: rgba(245, 158, 11, 0.5);
+    }
+
+    .seg-btn.active-igbt {
+      background: rgba(6, 182, 212, 0.18);
+      color: #67e8f9;
+      border-color: rgba(6, 182, 212, 0.5);
+    }
+
+    .toggle-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 0.78rem;
+      color: var(--text-muted);
+      background: var(--bg-inset);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 7px 11px;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .toggle-label input {
+      accent-color: var(--igbt-color);
+      width: 14px;
+      height: 14px;
+      cursor: pointer;
+    }
+
+    /* ==========================================================================
+       3. 顶部实时参数状态栏（6 项大号等宽读数）
+       ========================================================================== */
+    .telemetry-grid {
+      margin-top: 12px;
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    .metric-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 9px 11px;
+    }
+
+    .metric-label {
+      font-size: 0.72rem;
+      color: var(--text-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .metric-value {
+      margin-top: 3px;
+      font-size: 1.18rem;
+      font-weight: 700;
+      color: var(--text-main);
+      display: flex;
+      align-items: baseline;
+      gap: 4px;
+    }
+
+    .metric-unit {
+      font-size: 0.74rem;
+      font-weight: 400;
+      color: var(--text-muted);
+    }
+
+    .metric-accent {
+      color: var(--accent);
+    }
+
+    .mode-badge {
+      display: inline-block;
+      margin-top: 4px;
+      padding: 2px 8px;
+      border-radius: 5px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      background: rgba(245, 158, 11, 0.16);
+      color: #fcd34d;
+      border: 1px solid rgba(245, 158, 11, 0.45);
+    }
+
+    .mode-badge.igbt {
+      background: rgba(6, 182, 212, 0.16);
+      color: #67e8f9;
+      border-color: rgba(6, 182, 212, 0.45);
+    }
+
+    /* 工程原理说明条 */
+    .desc-bar {
+      margin-top: 10px;
+      padding: 8px 12px;
+      background: var(--bg-inset);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 0.8rem;
+      color: #cbd5e1;
+    }
+
+    .desc-tag {
+      background: #1a2742;
+      color: #93c5fd;
+      font-size: 0.72rem;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 4px;
+      flex-shrink: 0;
+    }
+
+    /* ==========================================================================
+       4. 交互控制面板（运行按钮 + 3 组精细滑块）
+       ========================================================================== */
+    .controls-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .btn-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .btn-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .ctrl-btn {
+      border: 1px solid var(--border-strong);
+      background: #142038;
+      color: var(--text-main);
+      padding: 8px 13px;
+      border-radius: var(--radius-md);
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: all 0.15s ease;
+    }
+
+    .ctrl-btn:hover {
+      background: #1b2b4a;
+      transform: translateY(-1px);
+    }
+
+    .ctrl-btn.btn-accel { border-color: rgba(16, 185, 129, 0.45); color: #6ee7b7; background: rgba(16, 185, 129, 0.12); }
+    .ctrl-btn.btn-brake { border-color: rgba(245, 158, 11, 0.45); color: #fcd34d; background: rgba(245, 158, 11, 0.12); }
+    .ctrl-btn.btn-cycle { border-color: rgba(56, 189, 248, 0.45); color: #7dd3fc; background: rgba(56, 189, 248, 0.12); }
+    .ctrl-btn.btn-hold  { border-color: rgba(167, 139, 250, 0.45); color: #ddd6fe; background: rgba(167, 139, 250, 0.12); }
+    .ctrl-btn.btn-stop  { border-color: rgba(244, 63, 94, 0.45); color: #fda4af; background: rgba(244, 63, 94, 0.12); }
+
+    .ctrl-btn.is-active {
+      box-shadow: 0 0 0 2px currentColor;
+      filter: brightness(1.15);
+    }
+
+    .run-status-pill {
+      font-size: 0.78rem;
+      color: var(--text-muted);
+      background: var(--bg-inset);
+      border: 1px solid var(--border);
+      padding: 6px 11px;
+      border-radius: var(--radius-md);
+    }
+
+    .sliders-grid {
+      display: grid;
+      grid-template-columns: 2fr 1fr 1fr;
+      gap: 12px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+    }
+
+    .slider-box {
+      background: var(--bg-inset);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 9px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .slider-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 0.76rem;
+      color: var(--text-muted);
+    }
+
+    .slider-val {
+      color: var(--text-main);
+      font-weight: 700;
+    }
+
+    input[type="range"].eng-slider {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 100%;
+      height: 7px;
+      background: #1b2945;
+      border-radius: 999px;
+      outline: none;
+    }
+
+    input[type="range"].eng-slider::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: var(--accent);
+      border: 2px solid var(--bg-base);
+      box-shadow: 0 0 10px var(--accent-glow);
+      cursor: pointer;
+    }
+
+    input[type="range"].eng-slider::-moz-range-thumb {
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: var(--accent);
+      border: 2px solid var(--bg-base);
+      box-shadow: 0 0 10px var(--accent-glow);
+      cursor: pointer;
+    }
+
+    .mute-btn {
+      background: transparent;
+      border: none;
+      color: var(--text-main);
+      cursor: pointer;
+      font-size: 0.85rem;
+      padding: 0 4px;
+    }
+
+    /* ==========================================================================
+       5. 图表与示波器画布区域
+       ========================================================================== */
+    .section-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+
+    .section-title {
+      font-size: 0.9rem;
+      font-weight: 700;
+      color: var(--text-main);
+    }
+
+    .section-hint {
+      font-size: 0.74rem;
+      color: var(--text-muted);
+    }
+
+    .legend {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      font-size: 0.74rem;
+      color: var(--text-muted);
+    }
+
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .legend-line {
+      width: 14px;
+      height: 2.5px;
+      border-radius: 2px;
+      display: inline-block;
+    }
+
+    .canvas-shell {
+      position: relative;
+      width: 100%;
+      background: var(--bg-inset);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      overflow: hidden;
+    }
+
+    .canvas-shell canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+    }
+
+    .curve-shell {
+      height: 310px;
+      cursor: crosshair;
+    }
+
+    .dual-scopes {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .scope-shell {
+      height: 215px;
+    }
+
+    /* ==========================================================================
+       6. 响应式适配（平板与移动端）
+       ========================================================================== */
+    @media (max-width: 1024px) {
+      .telemetry-grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+      .sliders-grid {
+        grid-template-columns: 1fr 1fr;
+      }
+      .sliders-grid .slider-box:first-child {
+        grid-column: 1 / -1;
+      }
+      .dual-scopes {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (max-width: 600px) {
+      .app-container {
+        padding: 10px;
+      }
+      .panel {
+        padding: 12px;
+      }
+      .telemetry-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .sliders-grid {
+        grid-template-columns: 1fr;
+      }
+      .curve-shell {
+        height: 255px;
+      }
+      .scope-shell {
+        height: 185px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="app-container">
+    <!-- 顶部：标题、方案切换、6项实时参数与工程说明 -->
+    <header class="panel">
+      <div class="header-top">
+        <div class="brand">
+          <div id="statusLed" class="status-led"></div>
+          <div>
+            <h1>
+              牵引 VVVF 逆变器声音模拟器与载频曲线同步演示器
+              <span id="engineBadge" class="engine-tag mono">AudioWorklet / SPWM</span>
+            </h1>
+            <div class="brand-sub">纯静态零依赖 · 三相 PWM 实时磁励音合成 · 锯齿载频曲线与示波器/FFT 同步联动</div>
+          </div>
+        </div>
+
+        <div class="scheme-bar">
+          <div class="segmented" role="tablist" aria-label="逆变器器件方案">
+            <button id="btnGTO" type="button" class="seg-btn active-gto">经典 GTO (≤500Hz)</button>
+            <button id="btnIGBT" type="button" class="seg-btn">现代 IGBT (≤1000Hz)</button>
+          </div>
+          <label class="toggle-label">
+            <input id="chkCompare" type="checkbox" checked />
+            <span>叠加另一方案虚线对比</span>
+          </label>
+        </div>
+      </div>
+
+      <!-- 实时参数状态栏 -->
+      <div class="telemetry-grid">
+        <div class="metric-card">
+          <div class="metric-label">基波频率 f₁</div>
+          <div class="metric-value mono"><span id="valF1">18.0</span><span class="metric-unit">Hz</span></div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-label">等效载频 fc</div>
+          <div class="metric-value mono metric-accent"><span id="valFc">400</span><span class="metric-unit">Hz</span></div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-label">当前调制模式</div>
+          <div><span id="valModeBadge" class="mode-badge">异步调制</span></div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-label">载波比 N = fc / f₁</div>
+          <div class="metric-value mono"><span id="valRatio">22.2</span></div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-label">调制比 m (V/f)</div>
+          <div class="metric-value mono"><span id="valMod">0.31</span></div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-label">模拟列车速度</div>
+          <div class="metric-value mono"><span id="valSpeed">21.6</span><span class="metric-unit">km/h</span></div>
+        </div>
+      </div>
+
+      <!-- 当前阶段工程说明条 -->
+      <div class="desc-bar">
+        <span class="desc-tag">当前阶段原理</span>
+        <span id="valDesc">低速异步段：载波比高（N ≫ 15），输出波形对称性好，听感为持续稳定的低沉高频嗡鸣。</span>
+      </div>
+    </header>
+
+    <!-- 交互控制面板 -->
+    <section class="panel controls-wrap">
+      <div class="btn-row">
+        <div class="btn-group">
+          <button id="btnAccel" type="button" class="ctrl-btn btn-accel">▶ 启动加速</button>
+          <button id="btnBrake" type="button" class="ctrl-btn btn-brake">◀ 再生制动</button>
+          <button id="btnCycle" type="button" class="ctrl-btn btn-cycle">⟳ 完整加减速循环</button>
+          <button id="btnHold" type="button" class="ctrl-btn btn-hold">♪ 保持当前频率</button>
+          <button id="btnStop" type="button" class="ctrl-btn btn-stop">■ 停止</button>
+        </div>
+        <div class="run-status-pill mono">工况：<span id="valRunState">待机就绪</span></div>
+      </div>
+
+      <div class="sliders-grid">
+        <div class="slider-box">
+          <div class="slider-head">
+            <span>手动基波频率 f₁ (0.0 ~ 100.0 Hz)</span>
+            <span id="lblF1Slider" class="slider-val mono">18.0 Hz</span>
+          </div>
+          <input id="f1Slider" type="range" class="eng-slider" min="0" max="100" step="0.1" value="18.0" />
+        </div>
+
+        <div class="slider-box">
+          <div class="slider-head">
+            <span>加减速速率 (慢 / 中 / 快)</span>
+            <span id="lblRateSlider" class="slider-val mono">7.5 Hz/s</span>
+          </div>
+          <input id="rateSlider" type="range" class="eng-slider" min="2" max="15" step="0.5" value="7.5" />
+        </div>
+
+        <div class="slider-box">
+          <div class="slider-head">
+            <span>主音量控制</span>
+            <span class="slider-val mono">
+              <button id="btnMute" type="button" class="mute-btn" title="静音切换">🔊</button>
+              <span id="lblVolSlider">65%</span>
+            </span>
+          </div>
+          <input id="volSlider" type="range" class="eng-slider" min="0" max="100" step="1" value="65" />
+        </div>
+      </div>
+    </section>
+
+    <!-- 核心主图：fc 随 f1 变化锯齿曲线 -->
+    <section class="panel">
+      <div class="section-head">
+        <div>
+          <span class="section-title">等效载波频率 fc 随基波频率 f₁ 变化锯齿曲线图</span>
+          <span class="section-hint">（点击或左右拖拽曲线任意位置可实时跳频听音）</span>
+        </div>
+        <div class="legend">
+          <span class="legend-item"><span class="legend-line" style="background: var(--gto-color);"></span>经典 GTO (≤500Hz)</span>
+          <span class="legend-item"><span class="legend-line" style="background: var(--igbt-color);"></span>现代 IGBT (≤1000Hz)</span>
+        </div>
+      </div>
+      <div class="canvas-shell curve-shell">
+        <canvas id="curveCanvas"></canvas>
+      </div>
+    </section>
+
+    <!-- 下方双联实时波形区：左侧 PWM 示波器，右侧 FFT 频谱仪 -->
+    <section class="dual-scopes">
+      <div class="panel">
+        <div class="section-head">
+          <span class="section-title">实时 PWM 调制波形示波器 (v_ab)</span>
+          <span class="section-hint mono">正弦参考波 · 三角载波 · 线电压脉冲</span>
+        </div>
+        <div class="canvas-shell scope-shell">
+          <canvas id="pwmCanvas"></canvas>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="section-head">
+          <span class="section-title">实时音频 FFT 频谱仪 (0 ~ 3000 Hz)</span>
+          <span class="section-hint mono">标线：f₁ · fc · 边带 fc ± 2f₁</span>
+        </div>
+        <div class="canvas-shell scope-shell">
+          <canvas id="fftCanvas"></canvas>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    'use strict';
+
+    /**
+     * ============================================================================
+     * 1. 经典 GTO 与现代 IGBT 分段调制模型
+     * ============================================================================
+     */
+    const SCHEMES = {
+      gto: {
+        id: 'gto',
+        name: '经典 GTO (≤500Hz)',
+        color: '#f59e0b',
+        glow: 'rgba(245, 158, 11, 0.6)',
+        baseFreq: 72, // V/f 达到 m=1.0 的基速点
+        segments: [
+          {
+            id: 'async', start: 0, end: 20, mode: '异步调制', shortLabel: '异步',
+            isAsync: true, N: null, fcFn: () => 400,
+            band: 'rgba(245, 158, 11, 0.06)',
+            desc: '异步调制段（fc = 400Hz）：低速时载波比高（N ≫ 15），三相波形对称性好，听感为厚重稳定的高频嗡鸣。'
+          },
+          {
+            id: 'sync15', start: 20, end: 32, mode: '同步 15P', shortLabel: '15P',
+            isAsync: false, N: 15, fcFn: (f1) => 15 * f1,
+            band: 'rgba(251, 146, 60, 0.09)',
+            desc: '同步 15 脉冲（fc = 15·f₁）：随车速升高切入同步锁相，消除低载波比异步调制产生的拍频电流与转矩脉动。'
+          },
+          {
+            id: 'sync9', start: 32, end: 48, mode: '同步 9P', shortLabel: '9P',
+            isAsync: false, N: 9, fcFn: (f1) => 9 * f1,
+            band: 'rgba(245, 158, 11, 0.06)',
+            desc: '同步 9 脉冲（fc = 9·f₁）：载频逼近 GTO 500Hz 开关上限，主动降档控制开关损耗，听感出现明显“换挡降调”。'
+          },
+          {
+            id: 'sync5', start: 48, end: 64, mode: '同步 5P', shortLabel: '5P',
+            isAsync: false, N: 5, fcFn: (f1) => 5 * f1,
+            band: 'rgba(251, 146, 60, 0.09)',
+            desc: '同步 5 脉冲（fc = 5·f₁）：中高速段进一步减少脉冲数，避免窄脉冲突破 GTO 器件最小导通/关断时间约束。'
+          },
+          {
+            id: 'sync3', start: 64, end: 78, mode: '同步 3P', shortLabel: '3P',
+            isAsync: false, N: 3, fcFn: (f1) => 3 * f1,
+            band: 'rgba(245, 158, 11, 0.06)',
+            desc: '同步 3 脉冲（fc = 3·f₁）：平滑进入过调制区（m > 1.0），大幅提升基波电压输出，准备切入单脉冲模式。'
+          },
+          {
+            id: 'single', start: 78, end: 100, mode: '单脉冲 1P', shortLabel: '1P',
+            isAsync: false, N: 1, fcFn: (f1) => f1,
+            band: 'rgba(244, 63, 94, 0.08)',
+            desc: '单脉冲六拍方波（fc = f₁）：高速恒压弱磁区，每半周仅开关 1 次，开关损耗最低且母线电压利用率达理论极限。'
+          }
+        ]
+      },
+      igbt: {
+        id: 'igbt',
+        name: '现代 IGBT (≤1000Hz)',
+        color: '#06b6d4',
+        glow: 'rgba(6, 182, 212, 0.6)',
+        baseFreq: 82,
+        segments: [
+          {
+            id: 'async', start: 0, end: 45, mode: '异步调制', shortLabel: '异步',
+            isAsync: true, N: null, fcFn: () => 1000,
+            band: 'rgba(6, 182, 212, 0.06)',
+            desc: '异步调制段（fc = 1000Hz）：IGBT 开关速度快，可在 0~45Hz 宽低速区保持 1000Hz 高载频，音色清亮尖锐。'
+          },
+          {
+            id: 'sync15', start: 45, end: 60, mode: '同步 15P', shortLabel: '15P',
+            isAsync: false, N: 15, fcFn: (f1) => 15 * f1,
+            band: 'rgba(56, 189, 248, 0.09)',
+            desc: '同步 15 脉冲（fc = 15·f₁）：中速段切入同步锁相，防止载波比下降引起三相不对称与低频拍频电流。'
+          },
+          {
+            id: 'sync9', start: 60, end: 72, mode: '同步 9P', shortLabel: '9P',
+            isAsync: false, N: 9, fcFn: (f1) => 9 * f1,
+            band: 'rgba(6, 182, 212, 0.06)',
+            desc: '同步 9 脉冲（fc = 9·f₁）：载频逼近器件热安全包络时主动降档，听感呈现干脆利落的高频阶梯变调。'
+          },
+          {
+            id: 'sync5', start: 72, end: 82, mode: '同步 5P', shortLabel: '5P',
+            isAsync: false, N: 5, fcFn: (f1) => 5 * f1,
+            band: 'rgba(56, 189, 248, 0.09)',
+            desc: '同步 5 脉冲（fc = 5·f₁）：高速段削减脉冲数，兼顾高调制比输出与 IGBT 死区最小脉冲宽度限制。'
+          },
+          {
+            id: 'sync3', start: 82, end: 90, mode: '同步 3P', shortLabel: '3P',
+            isAsync: false, N: 3, fcFn: (f1) => 3 * f1,
+            band: 'rgba(6, 182, 212, 0.06)',
+            desc: '同步 3 脉冲（fc = 3·f₁）：进入过调制区（m > 1.0），高频啸叫迅速减弱，平滑过渡至高速单脉冲。'
+          },
+          {
+            id: 'single', start: 90, end: 100, mode: '单脉冲 1P', shortLabel: '1P',
+            isAsync: false, N: 1, fcFn: (f1) => f1,
+            band: 'rgba(99, 102, 241, 0.09)',
+            desc: '单脉冲六拍方波（fc = f₁）：高速恒压区，尖锐载波啸叫消失，仅余低沉基波电磁声，母线电压利用率最高。'
+          }
+        ]
+      }
+    };
+
+    /**
+     * 计算指定方案与基波频率 f1 对应的完整工作点参数
+     */
+    function getOperatingPoint(schemeId, rawF1) {
+      const scheme = SCHEMES[schemeId];
+      const f1 = Math.max(0, Math.min(100, rawF1));
+      let seg = scheme.segments[scheme.segments.length - 1];
+      for (let i = 0; i < scheme.segments.length; i++) {
+        const s = scheme.segments[i];
+        if (f1 < s.end || i === scheme.segments.length - 1) {
+          seg = s;
+          break;
+        }
+      }
+      const fc = seg.fcFn(f1);
+      const ratio = f1 > 0.05 ? fc / f1 : Infinity;
+
+      // V/f 调制比 m：从 0.08 线性升至 baseFreq 处达到 1.0，3 脉冲段平滑过调制至 ~1.22，单脉冲锁定 1.27 (4/π)
+      let m;
+      if (seg.N === 1) {
+        m = 1.27;
+      } else if (f1 <= scheme.baseFreq) {
+        m = 0.08 + (f1 / scheme.baseFreq) * 0.92;
+      } else {
+        const singleStart = scheme.segments[scheme.segments.length - 1].start;
+        const overRatio = Math.min(1, (f1 - scheme.baseFreq) / Math.max(1, singleStart - scheme.baseFreq));
+        m = 1.0 + overRatio * 0.24;
+      }
+
+      return { scheme, seg, f1, fc, ratio, m };
+    }
+
+    /**
+     * ============================================================================
+     * 2. 全局应用状态
+     * ============================================================================
+     */
+    const state = {
+      schemeId: 'gto',
+      compareOther: true,
+      f1: 18.0,
+      rate: 7.5,       // Hz/s
+      volume: 0.65,
+      muted: false,
+      runMode: 'idle', // 'idle' | 'accel' | 'brake' | 'cycle' | 'hold'
+      cyclePhase: 'accel', // 'accel' | 'cruise' | 'brake'
+      cruiseTimer: 0,
+      isDraggingCurve: false,
+      lastSegId: null,
+      flashRings: []   // 脉冲切换瞬间的闪烁光环
+    };
+
+    /**
+     * ============================================================================
+     * 3. 物理级 Web Audio API 实时磁励音合成引擎
+     *    优先使用内联 Blob URL 加载 AudioWorklet，失败时自动降级 ScriptProcessorNode
+     * ============================================================================
+     */
+    const WORKLET_CODE = `
+      class VVVFProcessor extends AudioWorkletProcessor {
+        constructor() {
+          super();
+          this.f1 = 18.0;
+          this.fc = 400.0;
+          this.m = 0.31;
+          this.isAsync = true;
+          this.N = 15;
+          this.isGTO = true;
+          this.active = false;
+
+          this.theta1 = 0;
+          this.thetaC = 0;
+          this.env = 0;
+          this.noiseLP = 0;
+
+          this.port.onmessage = (e) => {
+            const d = e.data;
+            if (!d) return;
+            this.f1 = d.f1;
+            this.fc = d.fc;
+            this.m = d.m;
+            this.isAsync = d.isAsync;
+            this.N = d.N;
+            this.isGTO = d.isGTO;
+            this.active = d.active;
+          };
+        }
+
+        process(inputs, outputs) {
+          const out = outputs[0][0];
+          if (!out) return true;
+          const fs = sampleRate;
+          const twoPi = 6.283185307179586;
+          const twoPiOver3 = 2.0943951023931953;
+          const fourPiOver3 = 4.1887902047863905;
+          const envAlpha = 1 - Math.exp(-1 / (0.028 * fs));
+          const targetEnv = (this.active && this.f1 > 0.05) ? 1.0 : 0.0;
+
+          const dTheta1 = (twoPi * this.f1) / fs;
+          const dThetaC = (twoPi * this.fc) / fs;
+
+          for (let i = 0; i < out.length; i++) {
+            this.env += (targetEnv - this.env) * envAlpha;
+            if (this.env < 0.0001 && targetEnv === 0) {
+              out[i] = 0;
+              continue;
+            }
+
+            this.theta1 += dTheta1;
+            if (this.theta1 >= twoPi) this.theta1 -= twoPi;
+
+            let tc;
+            if (this.isAsync) {
+              this.thetaC += dThetaC;
+              if (this.thetaC >= twoPi) this.thetaC -= twoPi;
+              tc = this.thetaC;
+            } else {
+              tc = (this.N * this.theta1) % twoPi;
+              this.thetaC = tc;
+            }
+
+            let sa, sb, sc;
+            if (this.N === 1 && !this.isAsync) {
+              sa = Math.sin(this.theta1) >= 0 ? 1 : 0;
+              sb = Math.sin(this.theta1 - twoPiOver3) >= 0 ? 1 : 0;
+              sc = Math.sin(this.theta1 - fourPiOver3) >= 0 ? 1 : 0;
+            } else {
+              const p = tc / twoPi;
+              const tri = p < 0.25 ? 4 * p : (p < 0.75 ? 2 - 4 * p : 4 * p - 4);
+              const h3 = 0.15 * Math.sin(3 * this.theta1);
+              const va = this.m * (Math.sin(this.theta1) + h3);
+              const vb = this.m * (Math.sin(this.theta1 - twoPiOver3) + h3);
+              const vc = this.m * (Math.sin(this.theta1 - fourPiOver3) + h3);
+              sa = va >= tri ? 1 : 0;
+              sb = vb >= tri ? 1 : 0;
+              sc = vc >= tri ? 1 : 0;
+            }
+
+            // 线电压组合 v_ab 与 v_bc 构成电机三相定子电磁激励源
+            const v_ab = sa - sb;
+            const v_bc = sb - sc;
+            const pwmExc = 0.42 * v_ab + 0.22 * v_bc;
+
+            // 微弱基波磁通嗡鸣
+            const humGain = this.isGTO ? 0.15 : 0.09;
+            const hum = humGain * (
+              Math.sin(this.theta1) +
+              0.4 * Math.sin(2 * this.theta1) +
+              0.25 * Math.sin(3 * this.theta1)
+            );
+
+            // 微量随车速增强的齿轮与滚动底噪
+            const rnd = Math.random() * 2 - 1;
+            this.noiseLP += (rnd - this.noiseLP) * 0.11;
+            const mech = this.noiseLP * 0.038 * (this.f1 / 100);
+
+            out[i] = (pwmExc + hum + mech) * this.env;
+          }
+          return true;
+        }
+      }
+      registerProcessor('vvvf-processor', VVVFProcessor);
+    `;
+
+    class VVVFAudioEngine {
+      constructor() {
+        this.ctx = null;
+        this.sourceNode = null;
+        this.useWorklet = false;
+        this.lpFilter = null;
+        this.peakFilter = null;
+        this.shelfFilter = null;
+        this.hpFilter = null;
+        this.masterGain = null;
+        this.analyser = null;
+        this.ready = false;
+        this.initializing = false;
+        this.active = false;
+
+        // ScriptProcessor 降级状态
+        this.theta1 = 0;
+        this.thetaC = 0;
+        this.env = 0;
+        this.noiseLP = 0;
+      }
+
+      async ensureReady() {
+        if (this.ready) {
+          if (this.ctx && this.ctx.state === 'suspended') {
+            await this.ctx.resume();
+          }
+          return;
+        }
+        if (this.initializing) return;
+        this.initializing = true;
+
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) {
+          this.initializing = false;
+          return;
+        }
+
+        try {
+          this.ctx = new AudioCtx();
+
+          // 电机定子声学滤波器链
+          this.lpFilter = this.ctx.createBiquadFilter();
+          this.lpFilter.type = 'lowpass';
+          this.lpFilter.Q.value = 0.8;
+
+          this.peakFilter = this.ctx.createBiquadFilter();
+          this.peakFilter.type = 'peaking';
+
+          this.shelfFilter = this.ctx.createBiquadFilter();
+          this.shelfFilter.type = 'highshelf';
+          this.shelfFilter.frequency.value = 2200;
+          this.shelfFilter.gain.value = -5.5;
+
+          this.hpFilter = this.ctx.createBiquadFilter();
+          this.hpFilter.type = 'highpass';
+          this.hpFilter.frequency.value = 38;
+
+          this.masterGain = this.ctx.createGain();
+          this.masterGain.gain.value = 0;
+
+          this.analyser = this.ctx.createAnalyser();
+          this.analyser.fftSize = 4096;
+          this.analyser.smoothingTimeConstant = 0.72;
+
+          // 尝试加载 AudioWorklet（HTTPS / localhost 支持；file:// 等环境自动降级）
+          let workletLoaded = false;
+          if (this.ctx.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
+            try {
+              const blob = new Blob([WORKLET_CODE], { type: 'application/javascript' });
+              const url = URL.createObjectURL(blob);
+              await this.ctx.audioWorklet.addModule(url);
+              URL.revokeObjectURL(url);
+              this.sourceNode = new AudioWorkletNode(this.ctx, 'vvvf-processor', {
+                numberOfInputs: 0,
+                numberOfOutputs: 1,
+                outputChannelCount: [1]
+              });
+              this.useWorklet = true;
+              workletLoaded = true;
+            } catch (err) {
+              workletLoaded = false;
+            }
+          }
+
+          // 自动降级至 ScriptProcessorNode
+          if (!workletLoaded) {
+            this.sourceNode = this.ctx.createScriptProcessor(1024, 0, 1);
+            this.sourceNode.onaudioprocess = (e) => this.processFallback(e);
+            this.useWorklet = false;
+          }
+
+          this.sourceNode.connect(this.lpFilter);
+          this.lpFilter.connect(this.peakFilter);
+          this.peakFilter.connect(this.shelfFilter);
+          this.shelfFilter.connect(this.hpFilter);
+          this.hpFilter.connect(this.masterGain);
+          this.masterGain.connect(this.analyser);
+          this.analyser.connect(this.ctx.destination);
+
+          const badge = document.getElementById('engineBadge');
+          if (badge) {
+            badge.textContent = this.useWorklet ? 'AudioWorklet · SPWM' : 'ScriptProcessor · SPWM';
+          }
+
+          this.ready = true;
+          this.applyTimbre(state.schemeId);
+          this.updateGain();
+          this.syncParams();
+
+          if (this.ctx.state === 'suspended') {
+            await this.ctx.resume();
+          }
+        } catch (err) {
+          console.error('音频引擎初始化失败:', err);
+        } finally {
+          this.initializing = false;
+        }
+      }
+
+      applyTimbre(schemeId) {
+        if (!this.ready || !this.ctx) return;
+        const now = this.ctx.currentTime;
+        if (schemeId === 'gto') {
+          this.lpFilter.frequency.setTargetAtTime(1650, now, 0.025);
+          this.peakFilter.frequency.setTargetAtTime(420, now, 0.025);
+          this.peakFilter.Q.setTargetAtTime(1.7, now, 0.025);
+          this.peakFilter.gain.setTargetAtTime(5.5, now, 0.025);
+          this.shelfFilter.gain.setTargetAtTime(-7.0, now, 0.025);
+        } else {
+          this.lpFilter.frequency.setTargetAtTime(3400, now, 0.025);
+          this.peakFilter.frequency.setTargetAtTime(1100, now, 0.025);
+          this.peakFilter.Q.setTargetAtTime(2.0, now, 0.025);
+          this.peakFilter.gain.setTargetAtTime(5.8, now, 0.025);
+          this.shelfFilter.gain.setTargetAtTime(-3.5, now, 0.025);
+        }
+      }
+
+      updateGain() {
+        if (!this.ready || !this.ctx || !this.masterGain) return;
+        const g = state.muted ? 0 : state.volume * 0.45;
+        this.masterGain.gain.setTargetAtTime(g, this.ctx.currentTime, 0.015);
+      }
+
+      setActive(flag) {
+        this.active = flag;
+        if (flag) {
+          this.ensureReady().then(() => this.syncParams());
+        } else {
+          this.syncParams();
+        }
+      }
+
+      syncParams() {
+        if (!this.ready || !this.useWorklet || !this.sourceNode) return;
+        const op = getOperatingPoint(state.schemeId, state.f1);
+        this.sourceNode.port.postMessage({
+          f1: op.f1,
+          fc: op.fc,
+          m: op.m,
+          isAsync: op.seg.isAsync,
+          N: op.seg.N || 15,
+          isGTO: state.schemeId === 'gto',
+          active: this.active
+        });
+      }
+
+      processFallback(event) {
+        const out = event.outputBuffer.getChannelData(0);
+        const fs = this.ctx.sampleRate;
+        const twoPi = 6.283185307179586;
+        const twoPiOver3 = 2.0943951023931953;
+        const fourPiOver3 = 4.1887902047863905;
+        const envAlpha = 1 - Math.exp(-1 / (0.028 * fs));
+
+        const op = getOperatingPoint(state.schemeId, state.f1);
+        const targetEnv = (this.active && op.f1 > 0.05) ? 1.0 : 0.0;
+        const dTheta1 = (twoPi * op.f1) / fs;
+        const dThetaC = (twoPi * op.fc) / fs;
+        const isGTO = state.schemeId === 'gto';
+
+        for (let i = 0; i < out.length; i++) {
+          this.env += (targetEnv - this.env) * envAlpha;
+          if (this.env < 0.0001 && targetEnv === 0) {
+            out[i] = 0;
+            continue;
+          }
+
+          this.theta1 += dTheta1;
+          if (this.theta1 >= twoPi) this.theta1 -= twoPi;
+
+          let tc;
+          if (op.seg.isAsync) {
+            this.thetaC += dThetaC;
+            if (this.thetaC >= twoPi) this.thetaC -= twoPi;
+            tc = this.thetaC;
+          } else {
+            tc = (op.seg.N * this.theta1) % twoPi;
+            this.thetaC = tc;
+          }
+
+          let sa, sb, sc;
+          if (op.seg.N === 1 && !op.seg.isAsync) {
+            sa = Math.sin(this.theta1) >= 0 ? 1 : 0;
+            sb = Math.sin(this.theta1 - twoPiOver3) >= 0 ? 1 : 0;
+            sc = Math.sin(this.theta1 - fourPiOver3) >= 0 ? 1 : 0;
+          } else {
+            const p = tc / twoPi;
+            const tri = p < 0.25 ? 4 * p : (p < 0.75 ? 2 - 4 * p : 4 * p - 4);
+            const h3 = 0.15 * Math.sin(3 * this.theta1);
+            const va = op.m * (Math.sin(this.theta1) + h3);
+            const vb = op.m * (Math.sin(this.theta1 - twoPiOver3) + h3);
+            const vc = op.m * (Math.sin(this.theta1 - fourPiOver3) + h3);
+            sa = va >= tri ? 1 : 0;
+            sb = vb >= tri ? 1 : 0;
+            sc = vc >= tri ? 1 : 0;
+          }
+
+          const v_ab = sa - sb;
+          const v_bc = sb - sc;
+          const pwmExc = 0.42 * v_ab + 0.22 * v_bc;
+          const humGain = isGTO ? 0.15 : 0.09;
+          const hum = humGain * (
+            Math.sin(this.theta1) +
+            0.4 * Math.sin(2 * this.theta1) +
+            0.25 * Math.sin(3 * this.theta1)
+          );
+          const rnd = Math.random() * 2 - 1;
+          this.noiseLP += (rnd - this.noiseLP) * 0.11;
+          const mech = this.noiseLP * 0.038 * (op.f1 / 100);
+
+          out[i] = (pwmExc + hum + mech) * this.env;
+        }
+      }
+    }
+
+    const audioEngine = new VVVFAudioEngine();
+
+    /**
+     * ============================================================================
+     * 4. DOM 引用与 UI 状态同步
+     * ============================================================================
+     */
+    const els = {
+      statusLed: document.getElementById('statusLed'),
+      btnGTO: document.getElementById('btnGTO'),
+      btnIGBT: document.getElementById('btnIGBT'),
+      chkCompare: document.getElementById('chkCompare'),
+      valF1: document.getElementById('valF1'),
+      valFc: document.getElementById('valFc'),
+      valModeBadge: document.getElementById('valModeBadge'),
+      valRatio: document.getElementById('valRatio'),
+      valMod: document.getElementById('valMod'),
+      valSpeed: document.getElementById('valSpeed'),
+      valDesc: document.getElementById('valDesc'),
+      valRunState: document.getElementById('valRunState'),
+      btnAccel: document.getElementById('btnAccel'),
+      btnBrake: document.getElementById('btnBrake'),
+      btnCycle: document.getElementById('btnCycle'),
+      btnHold: document.getElementById('btnHold'),
+      btnStop: document.getElementById('btnStop'),
+      f1Slider: document.getElementById('f1Slider'),
+      lblF1Slider: document.getElementById('lblF1Slider'),
+      rateSlider: document.getElementById('rateSlider'),
+      lblRateSlider: document.getElementById('lblRateSlider'),
+      volSlider: document.getElementById('volSlider'),
+      lblVolSlider: document.getElementById('lblVolSlider'),
+      btnMute: document.getElementById('btnMute'),
+      curveCanvas: document.getElementById('curveCanvas'),
+      pwmCanvas: document.getElementById('pwmCanvas'),
+      fftCanvas: document.getElementById('fftCanvas')
+    };
+
+    function applySchemeTheme() {
+      const isGTO = state.schemeId === 'gto';
+      const root = document.documentElement;
+      root.style.setProperty('--accent', isGTO ? 'var(--gto-color)' : 'var(--igbt-color)');
+      root.style.setProperty('--accent-glow', isGTO ? 'var(--gto-glow)' : 'var(--igbt-glow)');
+
+      els.btnGTO.className = isGTO ? 'seg-btn active-gto' : 'seg-btn';
+      els.btnIGBT.className = !isGTO ? 'seg-btn active-igbt' : 'seg-btn';
+      els.valModeBadge.className = isGTO ? 'mode-badge' : 'mode-badge igbt';
+    }
+
+    function updateUI() {
+      const op = getOperatingPoint(state.schemeId, state.f1);
+      els.valF1.textContent = op.f1.toFixed(1);
+      els.valFc.textContent = Math.round(op.fc);
+      els.valModeBadge.textContent = op.seg.mode;
+      els.valRatio.textContent = op.seg.isAsync
+        ? (isFinite(op.ratio) ? op.ratio.toFixed(1) : '∞')
+        : `${op.seg.N} (锁相)`;
+      els.valMod.textContent = op.m.toFixed(2);
+      els.valSpeed.textContent = (op.f1 * 1.2).toFixed(1);
+      els.valDesc.textContent = op.seg.desc;
+
+      els.f1Slider.value = op.f1.toFixed(1);
+      els.lblF1Slider.textContent = `${op.f1.toFixed(1)} Hz`;
+
+      // 检测脉冲切换瞬间，触发闪烁光环
+      if (state.lastSegId !== null && state.lastSegId !== op.seg.id) {
+        state.flashRings.push({
+          f1: op.f1,
+          fc: op.fc,
+          color: op.scheme.color,
+          t: 0
+        });
+      }
+      state.lastSegId = op.seg.id;
+
+      // 工况指示与按钮高亮
+      let runText = '待机就绪';
+      let ledClass = 'status-led';
+      if (state.runMode === 'accel') {
+        runText = '启动加速中';
+        ledClass = 'status-led active-accel';
+      } else if (state.runMode === 'brake') {
+        runText = '再生制动中';
+        ledClass = 'status-led active-brake';
+      } else if (state.runMode === 'cycle') {
+        runText = state.cyclePhase === 'accel' ? '循环 · 牵引加速' :
+                  state.cyclePhase === 'cruise' ? '循环 · 高速巡航' : '循环 · 再生制动';
+        ledClass = 'status-led active-cycle';
+      } else if (state.runMode === 'hold') {
+        runText = '保持当前频率发声';
+        ledClass = 'status-led active-hold';
+      }
+      els.valRunState.textContent = runText;
+      els.statusLed.className = ledClass;
+
+      els.btnAccel.classList.toggle('is-active', state.runMode === 'accel');
+      els.btnBrake.classList.toggle('is-active', state.runMode === 'brake');
+      els.btnCycle.classList.toggle('is-active', state.runMode === 'cycle');
+      els.btnHold.classList.toggle('is-active', state.runMode === 'hold');
+
+      audioEngine.syncParams();
+    }
+
+    /**
+     * ============================================================================
+     * 5. 高分屏 Canvas 2D 渲染（锯齿曲线、PWM 示波器、FFT 频谱仪）
+     * ============================================================================
+     */
+    function prepareCanvas(canvas) {
+      const rect = canvas.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      const w = Math.max(1, Math.floor(rect.width));
+      const h = Math.max(1, Math.floor(rect.height));
+      const pw = Math.floor(w * dpr);
+      const ph = Math.floor(h * dpr);
+      if (canvas.width !== pw || canvas.height !== ph) {
+        canvas.width = pw;
+        canvas.height = ph;
+      }
+      const ctx = canvas.getContext('2d');
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      return { ctx, w, h };
+    }
+
+    const CURVE_PAD = { left: 50, right: 18, top: 26, bottom: 32 };
+
+    function drawCurveChart() {
+      const { ctx, w, h } = prepareCanvas(els.curveCanvas);
+      const plotW = w - CURVE_PAD.left - CURVE_PAD.right;
+      const plotH = h - CURVE_PAD.top - CURVE_PAD.bottom;
+      const xOf = (f1) => CURVE_PAD.left + (f1 / 100) * plotW;
+      const yOf = (fc) => CURVE_PAD.top + (1 - fc / 1200) * plotH;
+
+      ctx.clearRect(0, 0, w, h);
+
+      const activeScheme = SCHEMES[state.schemeId];
+      const otherScheme = SCHEMES[state.schemeId === 'gto' ? 'igbt' : 'gto'];
+
+      // 1. 当前方案区段色带与切换虚线
+      activeScheme.segments.forEach((seg, idx) => {
+        const x1 = xOf(seg.start);
+        const x2 = xOf(seg.end);
+        ctx.fillStyle = seg.band;
+        ctx.fillRect(x1, CURVE_PAD.top, x2 - x1, plotH);
+
+        if (x2 - x1 > 20) {
+          ctx.fillStyle = 'rgba(226, 232, 240, 0.72)';
+          ctx.font = '600 11px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText(seg.shortLabel, (x1 + x2) / 2, CURVE_PAD.top + 14);
+        }
+
+        if (idx > 0) {
+          ctx.save();
+          ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
+          ctx.setLineDash([4, 4]);
+          ctx.beginPath();
+          ctx.moveTo(x1, CURVE_PAD.top);
+          ctx.lineTo(x1, CURVE_PAD.top + plotH);
+          ctx.stroke();
+          ctx.restore();
+        }
+      });
+
+      // 2. 坐标网格与刻度
+      ctx.strokeStyle = 'rgba(51, 65, 85, 0.45)';
+      ctx.lineWidth = 1;
+      ctx.font = '11px ui-monospace, monospace';
+      ctx.fillStyle = '#8ea1be';
+
+      for (let fc = 0; fc <= 1200; fc += 200) {
+        const y = yOf(fc);
+        ctx.beginPath();
+        ctx.moveTo(CURVE_PAD.left, y);
+        ctx.lineTo(CURVE_PAD.left + plotW, y);
+        ctx.stroke();
+        ctx.textAlign = 'right';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(`${fc}`, CURVE_PAD.left - 8, y);
+      }
+
+      for (let f1 = 0; f1 <= 100; f1 += 10) {
+        const x = xOf(f1);
+        ctx.beginPath();
+        ctx.moveTo(x, CURVE_PAD.top);
+        ctx.lineTo(x, CURVE_PAD.top + plotH);
+        ctx.stroke();
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'top';
+        ctx.fillText(`${f1}`, x, CURVE_PAD.top + plotH + 6);
+      }
+
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = '500 11px sans-serif';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'bottom';
+      ctx.fillText('fc (Hz)', 6, CURVE_PAD.top - 7);
+      ctx.textAlign = 'right';
+      ctx.fillText('基波频率 f₁ (Hz)', CURVE_PAD.left + plotW, h - 3);
+
+      // 3. 锯齿曲线绘制
+      function drawSawtooth(scheme, dashed) {
+        ctx.save();
+        ctx.strokeStyle = dashed ? scheme.color + '77' : scheme.color;
+        ctx.lineWidth = dashed ? 1.6 : 2.6;
+        if (dashed) {
+          ctx.setLineDash([6, 4]);
+        } else {
+          ctx.shadowColor = scheme.glow;
+          ctx.shadowBlur = 8;
+        }
+        ctx.beginPath();
+        scheme.segments.forEach((seg, idx) => {
+          const x1 = xOf(seg.start);
+          const y1 = yOf(seg.fcFn(seg.start));
+          const x2 = xOf(seg.end);
+          const y2 = yOf(seg.fcFn(seg.end));
+          if (idx === 0) ctx.moveTo(x1, y1);
+          else ctx.lineTo(x1, y1);
+          ctx.lineTo(x2, y2);
+        });
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      if (state.compareOther) drawSawtooth(otherScheme, true);
+      drawSawtooth(activeScheme, false);
+
+      // 4. 脉冲切换闪烁光环
+      for (let i = state.flashRings.length - 1; i >= 0; i--) {
+        const r = state.flashRings[i];
+        r.t += 0.045;
+        if (r.t >= 1) {
+          state.flashRings.splice(i, 1);
+          continue;
+        }
+        ctx.save();
+        ctx.strokeStyle = r.color;
+        ctx.globalAlpha = 1 - r.t;
+        ctx.lineWidth = 2.5 * (1 - r.t);
+        ctx.beginPath();
+        ctx.arc(xOf(r.f1), yOf(r.fc), 7 + r.t * 32, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // 5. 当前工作点十字准星与发光圆点
+      const op = getOperatingPoint(state.schemeId, state.f1);
+      const cx = xOf(op.f1);
+      const cy = yOf(op.fc);
+
+      ctx.save();
+      ctx.strokeStyle = 'rgba(226, 232, 240, 0.35)';
+      ctx.setLineDash([3, 3]);
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(cx, CURVE_PAD.top);
+      ctx.lineTo(cx, CURVE_PAD.top + plotH);
+      ctx.moveTo(CURVE_PAD.left, cy);
+      ctx.lineTo(CURVE_PAD.left + plotW, cy);
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.save();
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = activeScheme.color;
+      ctx.lineWidth = 3;
+      ctx.shadowColor = activeScheme.glow;
+      ctx.shadowBlur = 14;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+
+      // 浮标读数框
+      const tip = `(${op.f1.toFixed(1)}Hz, ${Math.round(op.fc)}Hz) · ${op.seg.shortLabel}`;
+      ctx.font = '600 11px ui-monospace, monospace';
+      const tw = ctx.measureText(tip).width + 14;
+      const th = 22;
+      let bx = cx + 12;
+      let by = cy - 28;
+      if (bx + tw > w - 8) bx = cx - tw - 12;
+      if (by < CURVE_PAD.top + 4) by = cy + 12;
+
+      ctx.save();
+      ctx.fillStyle = 'rgba(13, 20, 36, 0.92)';
+      ctx.strokeStyle = activeScheme.color;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(bx, by, tw, th, 5);
+      else ctx.rect(bx, by, tw, th);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#f8fafc';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(tip, bx + 7, by + th / 2);
+      ctx.restore();
+    }
+
+    /**
+     * 左侧示波器：绘制正弦参考波、三角载波与合成的线电压 PWM 脉冲波形 v_ab
+     */
+    function drawPWMScope() {
+      const { ctx, w, h } = prepareCanvas(els.pwmCanvas);
+      ctx.clearRect(0, 0, w, h);
+
+      const op = getOperatingPoint(state.schemeId, state.f1);
+      const midY = h / 2;
+      const amp = h * 0.34;
+      const twoPi = Math.PI * 2;
+      const twoPiOver3 = twoPi / 3;
+      const cycles = 1.25;
+
+      // 示波器参考线
+      ctx.strokeStyle = 'rgba(51, 65, 85, 0.45)';
+      ctx.lineWidth = 1;
+      [midY - amp, midY, midY + amp].forEach((y, idx) => {
+        ctx.beginPath();
+        ctx.setLineDash(idx === 1 ? [] : [4, 4]);
+        ctx.moveTo(0, y);
+        ctx.lineTo(w, y);
+        ctx.stroke();
+      });
+      ctx.setLineDash([]);
+
+      const displayRatio = op.seg.isAsync
+        ? Math.min(36, Math.max(6, op.f1 > 1 ? op.fc / op.f1 : 24))
+        : op.seg.N;
+
+      // 1. 三角载波（仅多脉冲模式绘制，浅蓝灰）
+      if (op.seg.N !== 1 || op.seg.isAsync) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(100, 116, 139, 0.36)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        const steps = Math.min(500, w);
+        for (let i = 0; i <= steps; i++) {
+          const x = (i / steps) * w;
+          const theta1 = (i / steps) * cycles * twoPi;
+          const p = ((displayRatio * theta1) % twoPi) / twoPi;
+          const tri = p < 0.25 ? 4 * p : (p < 0.75 ? 2 - 4 * p : 4 * p - 4);
+          const y = midY - tri * amp * 0.75;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // 2. 调制正弦参考波（A 相）
+      ctx.save();
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.65)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      const sinSteps = Math.min(360, w);
+      for (let i = 0; i <= sinSteps; i++) {
+        const x = (i / sinSteps) * w;
+        const theta1 = (i / sinSteps) * cycles * twoPi;
+        const va = Math.max(-1.15, Math.min(1.15, op.m * Math.sin(theta1)));
+        const y = midY - va * amp * 0.75;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+      ctx.restore();
+
+      // 3. 合成线电压 PWM 脉冲波形 v_ab
+      ctx.save();
+      ctx.strokeStyle = op.scheme.color;
+      ctx.lineWidth = 1.65;
+      ctx.shadowColor = op.scheme.glow;
+      ctx.shadowBlur = 5;
+      ctx.beginPath();
+      const pwmSteps = Math.max(520, Math.floor(w * 1.5));
+      for (let i = 0; i <= pwmSteps; i++) {
+        const x = (i / pwmSteps) * w;
+        const theta1 = (i / pwmSteps) * cycles * twoPi;
+        let sa, sb;
+        if (op.seg.N === 1 && !op.seg.isAsync) {
+          sa = Math.sin(theta1) >= 0 ? 1 : 0;
+          sb = Math.sin(theta1 - twoPiOver3) >= 0 ? 1 : 0;
+        } else {
+          const p = ((displayRatio * theta1) % twoPi) / twoPi;
+          const tri = p < 0.25 ? 4 * p : (p < 0.75 ? 2 - 4 * p : 4 * p - 4);
+          const h3 = 0.15 * Math.sin(3 * theta1);
+          const va = op.m * (Math.sin(theta1) + h3);
+          const vb = op.m * (Math.sin(theta1 - twoPiOver3) + h3);
+          sa = va >= tri ? 1 : 0;
+          sb = vb >= tri ? 1 : 0;
+        }
+        const v_ab = sa - sb;
+        const y = midY - v_ab * amp;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+      ctx.restore();
+
+      // 角标
+      ctx.fillStyle = '#8ea1be';
+      ctx.font = '10px ui-monospace, monospace';
+      ctx.fillText('+Vdc', 6, midY - amp - 5);
+      ctx.fillText('0V', 6, midY - 4);
+      ctx.fillText('-Vdc', 6, midY + amp + 11);
+    }
+
+    /**
+     * 右侧频谱仪：实时 FFT (0 ~ 3000 Hz) + f1, fc, fc ± 2f1 垂直标线
+     */
+    const fftData = new Uint8Array(2048);
+
+    function drawFFTSpectrum() {
+      const { ctx, w, h } = prepareCanvas(els.fftCanvas);
+      ctx.clearRect(0, 0, w, h);
+
+      const padB = 22;
+      const plotH = h - padB;
+      const maxFreq = 3000;
+      const xOf = (f) => (f / maxFreq) * w;
+      const op = getOperatingPoint(state.schemeId, state.f1);
+
+      // 网格与频率刻度
+      ctx.strokeStyle = 'rgba(51, 65, 85, 0.45)';
+      ctx.lineWidth = 1;
+      ctx.font = '10px ui-monospace, monospace';
+      ctx.fillStyle = '#8ea1be';
+      for (let f = 500; f <= 3000; f += 500) {
+        const x = xOf(f);
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, plotH);
+        ctx.stroke();
+        ctx.textAlign = f === 3000 ? 'right' : 'center';
+        ctx.fillText(`${f}Hz`, f === 3000 ? x - 4 : x, h - 6);
+      }
+
+      // 频谱能量填充
+      if (audioEngine.analyser && audioEngine.ctx) {
+        audioEngine.analyser.getByteFrequencyData(fftData);
+        const nyquist = audioEngine.ctx.sampleRate / 2;
+        const bins = audioEngine.analyser.frequencyBinCount;
+        const maxBin = Math.min(bins - 1, Math.ceil((maxFreq / nyquist) * bins));
+
+        const grad = ctx.createLinearGradient(0, 0, 0, plotH);
+        grad.addColorStop(0, op.scheme.color + 'cc');
+        grad.addColorStop(1, op.scheme.color + '11');
+
+        ctx.beginPath();
+        ctx.moveTo(0, plotH);
+        for (let i = 0; i <= maxBin; i++) {
+          const freq = (i / bins) * nyquist;
+          const x = xOf(freq);
+          const y = plotH - (fftData[i] / 255) * (plotH - 16);
+          ctx.lineTo(x, y);
+        }
+        ctx.lineTo(w, plotH);
+        ctx.closePath();
+        ctx.fillStyle = grad;
+        ctx.fill();
+
+        ctx.strokeStyle = op.scheme.color;
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = 'rgba(142, 161, 190, 0.55)';
+        ctx.font = '12px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('点击上方运行按钮即可启动实时发声与 FFT 频谱分析', w / 2, plotH / 2);
+      }
+
+      // 垂直标线：f1、fc、fc ± 2f1
+      const markers = [
+        { f: op.f1, label: 'f₁', color: '#38bdf8', dash: [2, 2], top: 13 },
+        { f: op.fc - 2 * op.f1, label: '', color: 'rgba(148, 163, 184, 0.65)', dash: [3, 3], top: 26 },
+        { f: op.fc + 2 * op.f1, label: '', color: 'rgba(148, 163, 184, 0.65)', dash: [3, 3], top: 26 },
+        { f: op.fc, label: `fc=${Math.round(op.fc)}`, color: '#f8fafc', dash: [], top: 13 }
+      ];
+
+      markers.forEach((m) => {
+        if (m.f < 5 || m.f > maxFreq) return;
+        const x = xOf(m.f);
+        ctx.save();
+        ctx.strokeStyle = m.color;
+        ctx.lineWidth = m.dash.length ? 1.1 : 1.6;
+        ctx.setLineDash(m.dash);
+        ctx.beginPath();
+        ctx.moveTo(x, 16);
+        ctx.lineTo(x, plotH);
+        ctx.stroke();
+        ctx.restore();
+
+        if (m.label) {
+          ctx.fillStyle = m.color;
+          ctx.font = '600 10px ui-monospace, monospace';
+          ctx.textAlign = x > w - 64 ? 'right' : 'left';
+          ctx.fillText(m.label, x > w - 64 ? x - 4 : x + 4, m.top);
+        }
+      });
+    }
+
+    /**
+     * ============================================================================
+     * 6. 交互事件绑定与主动画循环
+     * ============================================================================
+     */
+    function setScheme(id) {
+      state.schemeId = id;
+      state.lastSegId = null;
+      applySchemeTheme();
+      audioEngine.applyTimbre(id);
+      updateUI();
+    }
+
+    els.btnGTO.addEventListener('click', () => setScheme('gto'));
+    els.btnIGBT.addEventListener('click', () => setScheme('igbt'));
+    els.chkCompare.addEventListener('change', (e) => { state.compareOther = e.target.checked; });
+
+    // 运行控制按钮
+    els.btnAccel.addEventListener('click', () => {
+      if (state.f1 >= 99.5) state.f1 = 0.5;
+      state.runMode = 'accel';
+      audioEngine.setActive(true);
+      updateUI();
+    });
+
+    els.btnBrake.addEventListener('click', () => {
+      if (state.f1 <= 1.0) state.f1 = 98.0;
+      state.runMode = 'brake';
+      audioEngine.setActive(true);
+      updateUI();
+    });
+
+    els.btnCycle.addEventListener('click', () => {
+      state.f1 = 0.5;
+      state.runMode = 'cycle';
+      state.cyclePhase = 'accel';
+      state.cruiseTimer = 0;
+      audioEngine.setActive(true);
+      updateUI();
+    });
+
+    els.btnHold.addEventListener('click', () => {
+      if (state.runMode === 'hold') {
+        state.runMode = 'idle';
+        audioEngine.setActive(false);
+      } else {
+        if (state.f1 < 0.5) state.f1 = 10.0;
+        state.runMode = 'hold';
+        audioEngine.setActive(true);
+      }
+      updateUI();
+    });
+
+    els.btnStop.addEventListener('click', () => {
+      state.runMode = 'idle';
+      audioEngine.setActive(false);
+      updateUI();
+    });
+
+    // 滑块事件
+    els.f1Slider.addEventListener('input', (e) => {
+      state.f1 = parseFloat(e.target.value);
+      updateUI();
+    });
+
+    els.rateSlider.addEventListener('input', (e) => {
+      state.rate = parseFloat(e.target.value);
+      els.lblRateSlider.textContent = `${state.rate.toFixed(1)} Hz/s`;
+    });
+
+    els.volSlider.addEventListener('input', (e) => {
+      const v = parseInt(e.target.value, 10);
+      state.volume = v / 100;
+      state.muted = v === 0;
+      els.lblVolSlider.textContent = `${v}%`;
+      els.btnMute.textContent = state.muted ? '🔇' : '🔊';
+      audioEngine.updateGain();
+    });
+
+    els.btnMute.addEventListener('click', () => {
+      state.muted = !state.muted;
+      els.btnMute.textContent = state.muted ? '🔇' : '🔊';
+      audioEngine.updateGain();
+    });
+
+    // 曲线画布直接点击/拖拽控制 f1
+    function setF1FromClientX(clientX) {
+      const rect = els.curveCanvas.getBoundingClientRect();
+      const plotW = rect.width - CURVE_PAD.left - CURVE_PAD.right;
+      const ratio = Math.max(0, Math.min(1, (clientX - rect.left - CURVE_PAD.left) / plotW));
+      state.f1 = Math.round(ratio * 1000) / 10;
+      updateUI();
+    }
+
+    els.curveCanvas.addEventListener('pointerdown', (e) => {
+      state.isDraggingCurve = true;
+      els.curveCanvas.setPointerCapture(e.pointerId);
+      setF1FromClientX(e.clientX);
+      if (state.runMode === 'idle') {
+        state.runMode = 'hold';
+        audioEngine.setActive(true);
+        updateUI();
+      }
+    });
+
+    els.curveCanvas.addEventListener('pointermove', (e) => {
+      if (!state.isDraggingCurve) return;
+      setF1FromClientX(e.clientX);
+    });
+
+    els.curveCanvas.addEventListener('pointerup', () => {
+      state.isDraggingCurve = false;
+    });
+
+    // 主渲染与运行推进循环
+    let lastTs = performance.now();
+    function tick(now) {
+      const dt = Math.min(0.05, (now - lastTs) / 1000);
+      lastTs = now;
+
+      if (!state.isDraggingCurve) {
+        if (state.runMode === 'accel') {
+          state.f1 += state.rate * dt;
+          if (state.f1 >= 100) {
+            state.f1 = 100;
+            state.runMode = 'idle';
+            audioEngine.setActive(false);
+          }
+          updateUI();
+        } else if (state.runMode === 'brake') {
+          state.f1 -= state.rate * 1.15 * dt;
+          if (state.f1 <= 0) {
+            state.f1 = 0;
+            state.runMode = 'idle';
+            audioEngine.setActive(false);
+          }
+          updateUI();
+        } else if (state.runMode === 'cycle') {
+          if (state.cyclePhase === 'accel') {
+            state.f1 += state.rate * dt;
+            if (state.f1 >= 100) {
+              state.f1 = 100;
+              state.cyclePhase = 'cruise';
+              state.cruiseTimer = 1.5;
+            }
+          } else if (state.cyclePhase === 'cruise') {
+            state.cruiseTimer -= dt;
+            if (state.cruiseTimer <= 0) {
+              state.cyclePhase = 'brake';
+            }
+          } else if (state.cyclePhase === 'brake') {
+            state.f1 -= state.rate * 1.15 * dt;
+            if (state.f1 <= 0.5) {
+              state.f1 = 0.5;
+              state.cyclePhase = 'accel';
+            }
+          }
+          updateUI();
+        }
+      }
+
+      drawCurveChart();
+      drawPWMScope();
+      drawFFTSpectrum();
+      requestAnimationFrame(tick);
+    }
+
+    window.addEventListener('load', () => {
+      applySchemeTheme();
+      updateUI();
+      requestAnimationFrame(tick);
+    });
+  </script>
+</body>
+</html>
